@@ -1,0 +1,416 @@
+CASE STUDY
+Intelligent Financial Document Processing Platform
+Production-grade problem statement, requirements, architecture brief, and evaluation framework
+Item	Detail
+Domain	Banking / Financial Services (KYC, Cheque Processing, Statement Analysis)
+Core skills	Computer Vision & OCR, LLM/VLM extraction, rules engine design, FastAPI, Next.js, PostgreSQL, enterprise integration, MLOps
+Target architecture	Next.js  →  FastAPI  →  OCR / Vision Model  →  Validation Engine  →  PostgreSQL  →  Banking API
+Companion dataset	fin_doc_sample_dataset.zip (126 synthetic documents + ground truth + mock core-banking master)
+Suggested duration	8–10 weeks (solo) or 4–5 weeks (team of 3)
+Version / as-of date	v1.0  |  Dataset as-of date used by business rules: 01 Dec 2026
+
+How to use this document
+Sections 1–4 explain the business problem and what success looks like. Sections 5–12 are the build requirements (what the system must do and how well). Section 13 describes the sample dataset. Sections 14–18 cover testing, delivery, grading, stretch goals and risks. Requirements carry IDs (e.g. FR-VAL-07) so you can trace them to tests and to your submission.
+All data supplied is synthetic. Banks, customers, account numbers and PAN-style identifiers are fictional.
+
+1. Business Context
+Meridian National Bank (MNB) is a fictional mid-size Indian retail bank with 2.4 million customers and 310 branches. Every working day, branches and digital channels submit scanned or photographed documents that must be read, checked and keyed into core banking before an account can be opened, a loan processed, or a cheque cleared.
+Today the process is largely manual. Back-office operators retype data from document images into the core banking system and compare it by eye with existing customer records.
+Pain point	Current state	Business impact
+Turnaround time	KYC onboarding takes 2–3 working days; cheque data entry 4–6 hours after receipt	Customer drop-off during onboarding; delayed clearing
+Cost	~₹38 fully loaded cost per document across data entry and QC	~₹9.5 crore per year at 2.5 crore documents
+Accuracy	Manual keying error rate 1.5–3% on amounts and account numbers	Mis-credited payments, reconciliation breaks, complaints
+Fraud and compliance	Tampered amounts, stale or post-dated cheques and mismatched identities are caught inconsistently	Financial loss and audit findings
+Scalability	Month-end and campaign peaks need temporary staff	SLA breaches, overtime
+Auditability	No consistent record of who changed what and why	Regulatory exposure (RBI inspections, internal audit)
+
+2. Problem Statement
+Design, build and demonstrate an end-to-end, production-ready platform that ingests financial documents (cheque images, bank statements, KYC identity and address proofs), automatically classifies them, extracts structured data, validates every field against business rules and the bank’s own customer master, assigns a confidence-based routing decision, sends uncertain cases to a human reviewer, and finally posts the verified result to the bank’s core banking API.
+The platform must make a safe decision on every document. A wrong auto-approval is far more costly than sending a document to a reviewer, so the system must be explicitly designed around controlling false approvals, not only around maximising automation.
+The system must answer, for every uploaded document:
+    • What is this document? (cheque, bank statement, PAN-style ID card, utility bill, or unsupported)
+    • What are its fields, with a confidence score for each?
+    • Are the fields internally consistent? (e.g. amount in words equals amount in numerals; running balances add up)
+    • Are they consistent with the bank’s records and policy? (name, date of birth, account number, staleness, signature)
+    • Should it be auto-approved, reviewed by a human, or rejected, and why?
+    • Has the final, authorised result been delivered exactly once to the banking API, with a full audit trail?
+3. Objectives and Success Metrics
+Targets below are for the hold-out test split of the sample dataset and are the basis for grading. Where a target depends on dataset size, justify any deviation.
+ID	Metric	Target	How measured
+KPI-01	Document classification accuracy	≥ 98%	Confusion matrix on manifest.csv doc_type
+KPI-02	Field-level exact-match F1, clean + moderate images	≥ 95%	Per-field comparison with ground_truth.jsonl (normalised)
+KPI-03	Field-level F1, poor-quality images	≥ 80%, and low-confidence flagged	Same, stratified by image_quality
+KPI-04	Numeric amount exact match (cheques)	≥ 97%	amount_numeric equality to 2 decimals
+KPI-05	False-approve rate (expected REVIEW/REJECT but system AUTO_APPROVE)	≤ 0.5% of all documents (target 0 on the supplied set)	Routing confusion matrix
+KPI-06	Issue detection recall (injected_issues caught)	≥ 95%	Per-issue recall table
+KPI-07	Straight-through-processing (STP) rate	≥ 65% of documents	Share of AUTO_APPROVE decisions that are correct
+KPI-08	Latency per single-page document (p95)	≤ 8 s end to end (excl. banking API)	Load test report
+KPI-09	Throughput	≥ 50,000 documents/day sustained (≈ 3 docs/s peak 10)	Load test and capacity calculation
+KPI-10	Availability (design target)	99.5% monthly for API and review UI	Architecture review, health checks, failure drills
+KPI-11	Reviewer effort	≤ 45 s median handling time per reviewed document	Review UI telemetry (simulated)
+KPI-12	Duplicate banking-API posts	0	Idempotency tests
+
+4. Scope
+4.1 In scope
+    • Four supported document families: cheques, bank statements (text PDF and scanned image), PAN-style ID cards, utility-bill address proofs.
+    • Single and batch upload (web UI and API), asynchronous processing, status tracking.
+    • Preprocessing, classification, OCR / vision-language extraction, field normalisation.
+    • Intra-document and cross-document validation, plus lookup against the mock core-banking customer master.
+    • Confidence scoring and policy-driven routing, human-in-the-loop (HITL) review UI with corrections captured as labelled data.
+    • Integration with a mock Banking API (contract in Section 10), with idempotency, retries and a dead-letter queue.
+    • Security, privacy, audit trail, observability, CI/CD and automated evaluation.
+4.2 Out of scope
+    • Real government ID verification (e.g. live PAN or Aadhaar validation services), real bank connectivity, or real customer data.
+    • Biometric face matching and liveness detection (listed as a stretch goal).
+    • Cheque truncation system (CTS) clearing house connectivity and MICR hardware scanning.
+5. Personas and User Stories
+Persona	Needs	Example story
+Branch Officer (Submitter)	Fast upload, instant feedback on bad scans	As a branch officer I want to know within seconds if a cheque photo is unreadable so I can re-scan while the customer is present.
+Back-Office Reviewer	See the image next to the extracted data, with problem fields highlighted	As a reviewer I want low-confidence fields highlighted on the image so I fix only what needs fixing.
+Compliance / Audit Officer	Prove who decided what and why	As an auditor I want every decision, rule hit and human edit to be immutable and queryable by document and customer.
+Operations Manager	Throughput, SLA, backlog and accuracy visibility	As a manager I want a dashboard showing queue age, STP rate and top rejection reasons.
+ML / Platform Engineer	Monitor drift, retrain from corrections, roll back models safely	As an ML engineer I want reviewer corrections exported as training data with model version attached.
+Core Banking System	Receive each verified record exactly once	As the core system I need idempotent, schema-valid payloads and clear error codes.
+
+6. Document Types and Target Schemas
+Extract every field below. Store raw OCR text, normalised value, bounding box (page, x, y, w, h), and confidence for each field.
+Document	Fields to extract	Notes
+Cheque	bank_name, branch, ifsc, cheque_no, micr, account_no, account_holder, date, payee, amount_numeric, amount_words, signature_present	Date printed as spaced DD MM YYYY boxes. Amount in Indian numbering (lakh/crore). Signature is a presence check, not verification.
+Bank statement	bank_name, account_holder, account_no, address, period_start, period_end, opening_balance, closing_balance_printed, transactions[ date, narration, debit, credit, balance ], total_debits, total_credits	Table extraction is the hard part. Scanned versions are rotated and noisy.
+PAN-style card	pan, name, father_name, dob	Watermarked SYNTHETIC SAMPLE. PAN format AAAAA9999A; 4th character P for individuals.
+Utility bill	name, address, bill_date, consumer_no	Address proof is acceptable only if the bill is ≤ 90 days old.
+Unsupported	none	Receipts, memos and blank pages must be classified as OTHER_UNSUPPORTED and rejected with reason.
+
+Normalisation rules
+    • Dates to ISO 8601; amounts to Decimal with 2 places (never float); names upper-cased, honorifics and punctuation stripped for comparison but original retained.
+    • Account numbers and IFSC trimmed and validated by pattern; MICR split into cheque, bank-branch and transaction code fields.
+    • Amount words parsed using the Indian numbering system (thousand, lakh, crore), including paise.
+7. Functional Requirements
+7.1 Ingestion and intake
+ID	Requirement	Priority
+FR-ING-01	Accept JPG, PNG, PDF and multi-page PDF (max 20 MB, max 30 pages); reject others with a clear error before processing.	Must
+FR-ING-02	Single, multi-file and ZIP batch upload via UI drag-and-drop and REST API. Each upload returns a batch_id and per-document document_id immediately.	Must
+FR-ING-03	Virus/malware scan and file-type verification by magic bytes, not extension. Strip metadata (EXIF) from stored derivatives.	Must
+FR-ING-04	Compute SHA-256 hash; detect exact duplicates and warn (configurable block or allow).	Must
+FR-ING-05	Quality gate at intake: detect blur, low resolution, glare, cropped edges; return instant ‘re-scan’ feedback in the UI.	Should
+FR-ING-06	Split multi-page PDFs; support a single PDF holding mixed document types by classifying per page.	Should
+
+7.2 Preprocessing and classification
+ID	Requirement	Priority
+FR-PRE-01	Auto-orient (0/90/180/270), deskew (±15°), denoise, contrast-normalise and perspective-correct photographed documents.	Must
+FR-CLS-01	Classify each document into CHEQUE, BANK_STATEMENT, KYC_PAN_CARD, KYC_ADDRESS_PROOF_UTILITY_BILL or OTHER_UNSUPPORTED, with a probability.	Must
+FR-CLS-02	Documents below a classification confidence threshold go to review instead of being guessed.	Must
+FR-CLS-03	Support a new document type by configuration (schema + prompt/template + rules) without redeploying core code.	Should
+
+7.3 Extraction
+ID	Requirement	Priority
+FR-EXT-01	Extract all fields in Section 6 using OCR and/or a vision-language model. The design must justify the choice (accuracy, cost, latency, data residency).	Must
+FR-EXT-02	Every field carries confidence, bounding box and source engine. Combine engines (e.g. OCR + VLM) with a documented reconciliation strategy.	Must
+FR-EXT-03	Table extraction for statements preserving row order; reconstruct rows split across lines.	Must
+FR-EXT-04	Structured output must be schema-validated (Pydantic); malformed model output triggers retry, then fallback, then review.	Must
+FR-EXT-05	Signature presence and MICR line detection on cheques.	Must
+FR-EXT-06	Detect visible tampering indicators (overwriting, strike-through) on cheque payee and amount fields.	Should
+
+7.4 Validation engine
+ID	Requirement	Priority
+FR-VAL-01	Rules are declarative (YAML/JSON or DB-stored), versioned, individually enable-able, and testable in isolation. Each rule returns PASS / WARN / FAIL with a reason code and evidence.	Must
+FR-VAL-02	Implement the full rule catalogue in Section 8 (minimum), including cross-document and customer-master checks.	Must
+FR-VAL-03	Rule thresholds (e.g. fuzzy name score, cheque validity, amount limits) come from configuration, never hard-coded.	Must
+FR-VAL-04	Use Decimal arithmetic for money; a one-paisa tolerance must be configurable and explicit.	Must
+FR-VAL-05	Dry-run mode: evaluate a new rule version against the stored dataset and show the impact on routing before activation.	Could
+
+7.5 Routing and human review
+ID	Requirement	Priority
+FR-RTE-01	Compute a document-level decision (AUTO_APPROVE, HUMAN_REVIEW, REJECT) from rule results and field/document confidence using the policy in Section 9.	Must
+FR-HIL-01	Reviewer UI: image viewer with zoom/rotate, bounding boxes, extracted fields side by side, rule hits with explanations, keyboard shortcuts, approve / correct / reject with mandatory reason code.	Must
+FR-HIL-02	Queue management: priority by SLA age and amount, assignment, lock on open (no two reviewers on one item), auto-release after timeout.	Must
+FR-HIL-03	Four-eyes control: high-value cheques (≥ ₹5,00,000) require a second approver different from the first.	Must
+FR-HIL-04	Every correction is stored as before/after with reviewer, timestamp and model version, and exportable as labelled training data.	Must
+FR-HIL-05	Role-based access: submitter, reviewer, approver, auditor, admin. Reviewers cannot approve their own submissions.	Must
+
+7.6 Integration and delivery
+ID	Requirement	Priority
+FR-INT-01	On final approval, post a canonical payload to the Banking API (Section 10) with an Idempotency-Key equal to document_id + decision version.	Must
+FR-INT-02	Retry transient failures (5xx, timeouts) with exponential backoff and jitter; park permanent failures (4xx) in a dead-letter queue with an operator replay tool.	Must
+FR-INT-03	Implement the outbox pattern: the database commit and the ‘to be sent’ event are atomic, so no approved document is lost or sent twice.	Must
+FR-INT-04	Circuit breaker around the Banking API; processing continues and approved items queue while it is down.	Should
+FR-INT-05	Webhook/callback to the submitter system on status change.	Could
+
+7.7 Dashboards, search and audit
+ID	Requirement	Priority
+FR-DSH-01	Operations dashboard: documents in each state, queue age, STP rate, rejection reasons, reviewer throughput, model confidence trend.	Must
+FR-AUD-01	Append-only audit log of every state transition, rule evaluation, human action and API call, with actor, timestamp and request correlation ID.	Must
+FR-AUD-02	Full-text and filtered search by customer_id, account, document type, status, date range and reason code. Export to CSV (masked).	Should
+
+8. Validation Rule Catalogue (minimum)
+Action codes: R = Reject, H = Send to human review, W = Warn (does not block). Dataset issue names (column ‘Injected issue’) let you measure recall against the supplied data.
+Rule ID	Doc	Check	Action	Injected issue
+CHQ-01	Cheque	Amount in words (parsed) equals amount in numerals	H	AMOUNT_MISMATCH
+CHQ-02	Cheque	Date not older than 3 months from as-of date (stale)	R	STALE_DATED
+CHQ-03	Cheque	Date not in the future (post-dated)	R	POST_DATED
+CHQ-04	Cheque	Signature present	R	MISSING_SIGNATURE
+CHQ-05	Cheque	Payee/amount field shows overwriting or strike-through	H	OVERWRITING_PAYEE
+CHQ-06	Cheque	Account number and IFSC exist in the customer master and belong together; holder name fuzzy-matches (≥ 0.85)	H / R	(core-record check)
+CHQ-07	Cheque	Amount above auto-approve limit (₹5,00,000) forces review and four-eyes	H	(policy)
+STM-01	Statement	Running balance = previous balance + credit − debit for every row (tolerance ₹0.01)	H	RUNNING_BALANCE_BREAK
+STM-02	Statement	Opening + total credits − total debits = printed closing balance	H	SUMMARY_TOTAL_MISMATCH
+STM-03	Statement	Account holder name matches customer master exactly or by fuzzy rule	H / R	NAME_VARIANT / HOLDER_MISMATCH_WITH_CORE_RECORD
+STM-04	Statement	Transactions fall inside the statement period and are in date order	W	(extra)
+KYC-01	PAN card	PAN matches ^[A-Z]{5}[0-9]{4}[A-Z]$ and 4th character is P	R	INVALID_PAN_FORMAT
+KYC-02	PAN card	Name matches the customer master (exact ≥ 0.95 pass; 0.85–0.95 review; below reject)	H / R	NAME_VARIANT_INITIAL / NAME_MISMATCH_WITH_CORE_RECORD
+KYC-03	PAN card	Date of birth equals customer master; customer is at least 18	R	DOB_MISMATCH_WITH_CORE_RECORD
+KYC-04	Utility bill	Bill date within the last 90 days	R	STALE_ADDRESS_PROOF
+KYC-05	Utility bill	Name matches PAN card name (cross-document) and customer master	H	NAME_VARIANT_INITIAL
+KYC-06	Utility bill	Service address matches customer master address (token-level fuzzy match)	H	ADDRESS_MISMATCH_WITH_CORE_RECORD
+GEN-01	Any	Document classified as unsupported type	R	UNSUPPORTED_DOCUMENT_TYPE
+GEN-02	Any	Image quality below threshold or key field confidence below threshold	H	LOW_IMAGE_QUALITY
+GEN-03	Any	Exact duplicate (hash) or near-duplicate submitted within 30 days	W / H	(extra)
+
+Candidates must add at least three rules of their own that they argue are valuable (examples: IFSC/MICR consistency, cheque number sequence, statement salary-credit pattern anomalies, edited-PDF metadata detection).
+9. Confidence and Routing Policy
+Routing must be deterministic, explainable and configurable. A recommended starting policy (justify any changes):
+Condition (evaluated top to bottom)	Decision
+Document type is OTHER_UNSUPPORTED, or any rule with action R fails	REJECT, with machine-readable reason codes and a human-readable explanation
+Classification confidence < 0.90, OR any critical field confidence < 0.85, OR any rule with action H fails, OR image quality = poor	HUMAN_REVIEW
+Cheque amount ≥ ₹5,00,000 (policy limit)	HUMAN_REVIEW with four-eyes approval
+All rules pass (warnings allowed) and all critical fields ≥ 0.85 and classification ≥ 0.90	AUTO_APPROVE
+
+    • Critical fields: cheque amount_numeric, amount_words, account_no, date, payee; statement account_no, opening/closing balance; PAN number, name, dob; bill date.
+    • Calibration is mandatory. Raw model scores are not probabilities. Demonstrate calibration (reliability diagram or expected calibration error) and choose thresholds from a precision/recall trade-off on the dev split, then confirm on the hold-out split.
+    • Asymmetric cost: report results using a simple cost model (e.g. false approve = ₹5,000; unnecessary review = ₹12; false reject = ₹40) and show the threshold sweep.
+    • Explainability: each decision stores the ordered list of rules triggered, field confidences and model/rule versions.
+10. Architecture and Interfaces
+10.1 Reference architecture
+Layer	Responsibility	Suggested technology (justify your choices)
+Presentation	Upload UI, status tracking, reviewer workspace, dashboards, admin screens for rules and thresholds	Next.js (App Router) + TypeScript, TanStack Query, canvas/SVG overlay for bounding boxes, NextAuth/OIDC
+API gateway / service	AuthN/Z, upload endpoints, orchestration entry, review actions, search, audit	FastAPI (async), Pydantic v2, OpenAPI, rate limiting
+Async processing	Queue-based pipeline stages with retries, back-pressure, priorities	Celery/Dramatiq/Arq with Redis or RabbitMQ; or Temporal for workflow durability
+Vision / OCR	Preprocessing, classification, OCR, table and field extraction, signature detection	OpenCV, PaddleOCR / Tesseract / docTR, a layout model or VLM; LLM with strict JSON schema output as optional fallback
+Validation engine	Rule evaluation, fuzzy matching, cross-document checks, routing policy	Pure Python module with rule registry; RapidFuzz; Decimal; rules in versioned YAML
+Data	Documents metadata, extractions, rule results, reviews, audit, outbox, rules/config	PostgreSQL 15+ (JSONB for raw extraction), Alembic migrations; object storage (S3/MinIO) for images
+Integration	Outbox publisher, Banking API client, DLQ and replay	httpx, tenacity, circuit breaker, idempotency keys
+Observability	Metrics, logs, traces, alerts	OpenTelemetry, Prometheus, Grafana, structured JSON logs with correlation IDs
+Platform	Packaging and delivery	Docker, docker-compose for local; Kubernetes manifests or Helm chart; GitHub Actions CI/CD
+
+10.2 Processing flow
+Upload  ->  Intake checks (type, size, malware, hash, quality gate)  ->  store original (encrypted)
+   |
+   v  [queue: preprocess]
+Preprocess (orient, deskew, denoise)  ->  Classify
+   |
+   v  [queue: extract]
+OCR / VLM extraction  ->  Normalise  ->  Field confidences + boxes
+   |
+   v  [queue: validate]
+Rules engine (intra-doc, cross-doc, customer master)  ->  Routing policy
+   |
+   +--> REJECT ----------> notify submitter, audit
+   +--> HUMAN_REVIEW ----> review queue -> reviewer/approver -> corrections stored
+   +--> AUTO_APPROVE ----> outbox row (same DB transaction)
+                                 |
+                                 v  [publisher worker]
+                       Banking API (idempotent POST, retry, DLQ)  ->  status = POSTED
+
+10.3 Public REST API (FastAPI) – minimum
+Method and path	Purpose
+POST /v1/documents	Upload one or more files; returns batch_id and document_ids (202 Accepted)
+GET /v1/documents/{id}	Status, type, extracted fields with confidences, rule results, decision, audit summary
+GET /v1/documents?status=&type=&customer_id=	Filtered, paginated search
+GET /v1/documents/{id}/image	Signed, short-lived URL to original or annotated image
+GET /v1/review/queue	Reviewer’s prioritised queue (lock-aware)
+POST /v1/review/{id}/decision	Approve / correct / reject with reason code and corrected fields
+GET/PUT /v1/rules, /v1/thresholds	Admin: view and change rule configuration (versioned, audited)
+GET /v1/metrics/summary	Dashboard aggregates
+GET /healthz, /readyz	Liveness and readiness (DB, queue, storage, model)
+
+10.4 Mock Banking API contract (you must implement the mock)
+Build a small separate FastAPI service that behaves like the bank’s core system, including realistic failures (random 503s, a 409 for duplicate idempotency key, a 422 for schema violations, and slow responses).
+Endpoint	Behaviour
+POST /core/v1/kyc/verifications	Create or update KYC verification for a customer. Requires header Idempotency-Key. Returns 201 with verification_id, or 200 with the original response if the key was already used.
+POST /core/v1/cheques/presentments	Submit a verified cheque for clearing. Returns 201 with presentment_id and status QUEUED_FOR_CLEARING.
+POST /core/v1/statements/analyses	Register a verified statement summary (balances, period, anomalies).
+GET /core/v1/customers/{customer_id}	Customer master record (use mock_core_banking/customers.csv as the backing store).
+
+Example canonical payload for an approved cheque:
+POST /core/v1/cheques/presentments
+Idempotency-Key: 7f3c...-v1
+{
+  "document_id": "d_01HXYZ...",
+  "customer_id": "CUST1013",
+  "account_no": "101948728483",
+  "ifsc": "HTBK0857168",
+  "cheque_no": "483920",
+  "cheque_date": "2026-10-06",
+  "payee": "Sunrise Traders Pvt Ltd",
+  "amount": { "value": "40735.00", "currency": "INR" },
+  "verification": {
+    "decision": "AUTO_APPROVE",
+    "model_version": "extractor-2026.12.1",
+    "rules_version": "rules-1.4.0",
+    "min_field_confidence": 0.93,
+    "reviewed_by": null
+  }
+}
+11. Data Model (PostgreSQL) – minimum
+Table	Key columns and notes
+documents	id (ULID), batch_id, sha256, storage_uri, mime, pages, uploaded_by, uploaded_at, status (enum), doc_type, doc_type_confidence, customer_id (nullable until resolved), quality_score
+extractions	id, document_id, engine, engine_version, raw_text, fields JSONB (value, normalised, confidence, bbox per field), created_at. Immutable; a new row per re-extraction.
+rule_results	id, document_id, rule_id, rules_version, outcome (PASS/WARN/FAIL), action, reason_code, evidence JSONB
+decisions	id, document_id, decision, policy_version, reasons JSONB, decided_by (system or user), decided_at, supersedes_id (versioning)
+review_tasks	id, document_id, status, priority, assigned_to, locked_until, required_approvals, sla_due_at
+review_edits	id, task_id, field, before, after, reason_code, reviewer_id, created_at (training data source)
+outbox	id, aggregate_id, event_type, payload JSONB, idempotency_key UNIQUE, status, attempts, next_attempt_at, last_error
+banking_calls	id, outbox_id, request, response_status, response_body, latency_ms, created_at
+customers_mirror	Read-only cache of mock core-banking customers for fast matching, refreshed on schedule
+audit_log	Append-only (revoke UPDATE/DELETE; optional hash chaining): id, actor, action, entity, entity_id, before/after JSONB, ip, correlation_id, ts
+rules, thresholds, users, roles	Configuration and RBAC with version history
+
+Required: Alembic migrations, indexes justified with EXPLAIN output for the three slowest queries, row-level security or equivalent for role separation, and a documented retention and archival policy.
+12. Non-Functional Requirements
+12.1 Security, privacy and compliance
+ID	Requirement
+NFR-SEC-01	TLS 1.2+ in transit; AES-256 at rest for object storage and database; secrets from a vault or environment-injected secret store, never in the repo.
+NFR-SEC-02	Mask sensitive identifiers (PAN, account numbers) in logs, UI lists and exports (show last 4). Full values only on explicit, audited reveal for authorised roles.
+NFR-SEC-03	OIDC/JWT authentication, RBAC, per-document authorisation, session timeouts, CSRF and CORS hardening, upload size/type limits, rate limiting.
+NFR-SEC-04	Signed, expiring URLs for images; no public buckets; EXIF stripped from derivatives.
+NFR-SEC-05	If an external LLM/VLM API is considered, document the data-flow risk, apply redaction, and justify against data-localisation expectations; provide an on-prem/self-hosted alternative path.
+NFR-CMP-01	Document how the design aligns with India’s DPDP Act 2023 principles (purpose limitation, consent, minimisation, retention, breach response) and RBI expectations on KYC record keeping, data localisation, audit trails and outsourcing/IT risk. A short, reasoned mapping is expected; legal advice is not.
+NFR-CMP-02	Retention and deletion jobs with legal-hold override; deletion events audited.
+NFR-SEC-06	Threat model (STRIDE) with at least eight identified threats and mitigations, including malicious uploads, prompt injection through document text, and insider misuse.
+
+12.2 Performance, reliability and operations
+ID	Requirement
+NFR-PRF-01	Meet KPI-08 and KPI-09; document the capacity model (workers, GPU/CPU needs, DB sizing) and show a load test (Locust/k6) with results.
+NFR-REL-01	Stateless API and workers; horizontal scaling; graceful shutdown; at-least-once processing with idempotent stages.
+NFR-REL-02	Failure drills documented: kill a worker mid-document, take the Banking API down, corrupt a model response, fill the queue. Show the system recovers without loss or duplication.
+NFR-OBS-01	Metrics per stage (latency, error rate, queue depth), per model (confidence histogram, field-level review-edit rate), and business metrics (STP rate, false-approve proxy). Alerts on SLO burn and queue age.
+NFR-OBS-02	Distributed tracing across upload → decision → Banking API with a single correlation ID visible in logs and UI.
+NFR-MLO-01	Model registry or versioned artifacts; every decision records model and rules version; shadow-mode and rollback procedure for new models.
+NFR-MLO-02	Drift monitoring (input quality, confidence distribution, field-level edit rate) with a retraining trigger and a documented human-in-the-loop data flywheel.
+NFR-DEV-01	One-command local start (docker compose up) including mock Banking API, seed data and demo users; CI runs lint, type-check, tests and the evaluation harness.
+NFR-ACC-01	Reviewer UI is keyboard-operable and meets WCAG 2.1 AA for contrast and focus; supports English UI with i18n-ready strings.
+
+13. The Sample Dataset (fin_doc_sample_dataset.zip)
+A fully synthetic dataset is supplied so that you can start immediately and measure yourself objectively. It uses fictional banks, fictional customers and watermarked identity documents. Business rules are evaluated against an as-of date of 01 Dec 2026.
+13.1 Contents
+Folder / file	Contents	Count
+cheques/	Cheque images (JPG) with MICR-style line, spaced date boxes, amount in words and numerals, signature	40
+statements/	Bank statements: 16 text-based PDFs and 8 scanned images (rotated, noisy)	24
+kyc/	PAN-style ID cards (30) and electricity-bill address proofs (24)	54
+other/	Out-of-scope documents (receipts, memos, blank-style pages) for classification negatives	8
+labels/manifest.csv	file, doc_type, customer_id, image_quality (clean / moderate / poor), expected_status, injected_issues	126 rows
+labels/ground_truth.jsonl	True field values per document (including every statement transaction)	126 lines
+mock_core_banking/customers.csv	30 customer master records: name, father’s name, DOB, PAN, account, IFSC, branch, address	30
+mock_core_banking/business_rules.json	As-of date and thresholds used to define expected outcomes	1
+generate_dataset.py	Seeded generator so you can scale the data (more documents, more defects, new templates)	1
+
+13.2 Reference outcome distribution
+Expected status	Documents	Share
+AUTO_APPROVE	69	54.8%
+HUMAN_REVIEW	31	24.6%
+REJECT	26	20.6%
+
+Injected issue	Count	Injected issue	Count
+LOW_IMAGE_QUALITY	13	NAME_VARIANT_INITIAL	7
+AMOUNT_MISMATCH	8	RUNNING_BALANCE_BREAK	5
+UNSUPPORTED_DOCUMENT_TYPE	8	STALE_DATED (cheque)	5
+MISSING_SIGNATURE	3	SUMMARY_TOTAL_MISMATCH	3
+DOB_MISMATCH_WITH_CORE_RECORD	3	STALE_ADDRESS_PROOF	3
+INVALID_PAN_FORMAT	2	POST_DATED (cheque)	1
+HOLDER_MISMATCH_WITH_CORE_RECORD	1		
+
+Read this before you start
+Small by design. 126 documents are enough to develop and debug, not to prove production readiness. Rare issues have 1–3 examples. Use generate_dataset.py to create thousands of documents, add new templates (different banks, handwriting-like fonts, stamps, photos on a desk) and new defect types. State exactly what you generated.
+Split by customer_id, not by file, to prevent leakage: roughly 70% development, 30% hold-out test. Do not tune on the hold-out set.
+Labels reflect the rules in Section 8 and the as-of date. If your design interprets a rule differently, document it and show the effect.
+Synthetic ≠ real. Real scans have stamps, folds, shadows, handwriting, bilingual text and compression artefacts. Include a section on the domain gap and a plan to validate on real, consented, anonymised samples.
+PAN-style numbers are randomly generated and watermarked as samples; they may coincidentally resemble real formats. Do not use them for anything outside this exercise.
+
+13.3 Example ground-truth record (cheque)
+{ "file": "cheques/cheque_002.jpg", "doc_type": "CHEQUE", "customer_id": "CUST1013",
+  "image_quality": "clean", "expected_status": "AUTO_APPROVE", "injected_issues": "",
+  "fields": { "bank_name": "Harbor Trust Bank", "ifsc": "HTBK0214576", "cheque_no": "507746",
+              "account_no": "977630621959", "account_holder": "Sneha Bose",
+              "date": "2026-11-16", "payee": "Sneha Banerjee", "amount_numeric": 18418.0,
+              "amount_words": "Eighteen Thousand Four Hundred Eighteen Only",
+              "signature_present": true } }
+14. Testing and Evaluation Strategy
+Layer	What to test	Expected evidence
+Unit	Number-to-words parser, normalisers, each validation rule with boundary dates/amounts, routing policy table	pytest suite, ≥ 85% coverage on the validation engine, property-based tests (Hypothesis) for money and dates
+Model / extraction	Field-level precision/recall/F1 by document type, image quality, field; character error rate; table row accuracy for statements	Evaluation report with confusion matrices and error taxonomy (top 10 failure modes with sample images)
+Rule recall	Per-issue detection rate against injected_issues; false-positive rate on clean documents	Table of recall/precision per rule
+Routing safety	False-approve, false-reject, STP; threshold sweep under the cost model	Cost curve, chosen operating point with justification
+Integration / contract	Banking API happy path, 409, 422, 503, timeouts, duplicate delivery, out-of-order callbacks	Contract tests (e.g. Schemathesis), outbox/idempotency tests
+End to end	Upload → review → post for a scripted set of 20 scenarios	Playwright/Cypress scripts and recorded run
+Non-functional	Load, soak, chaos (kill workers/DB failover), security (OWASP ZAP baseline, dependency scan)	k6/Locust report; scan reports with triage
+Adversarial	Prompt-injection text embedded in a document, tampered images, oversized or malformed files, polyglot files	Test cases and observed behaviour
+Fairness / robustness	Performance across name styles, scripts (including Bengali/Hindi names), and image conditions	Slice analysis and mitigations
+
+An automated evaluation harness (single command, e.g. make eval) must run the pipeline over the dataset and print KPI-01 to KPI-07 plus per-slice results. CI must fail if KPI-05 regresses.
+15. Deliverables and Suggested Timeline
+Phase	Weeks	Outcome
+1. Discovery and design	1	Dataset EDA, risk register, architecture decision records (ADRs), data model, threat model, API specs
+2. Core pipeline	2–3	Intake, preprocessing, classification, extraction for all four document types; baseline evaluation
+3. Validation and routing	4–5	Rules engine, customer-master matching, confidence calibration, routing policy, evaluation harness
+4. Review and integration	6–7	Reviewer UI with four-eyes, outbox, mock Banking API, idempotent delivery, DLQ and replay
+5. Hardening	8–9	Auth/RBAC, audit, observability, load and chaos tests, security fixes, CI/CD, containerisation
+6. Final demo and report	10	Live demo, evaluation report, runbook, cost model, lessons learnt
+
+Required submission package
+    • Source repository (frontend, backend, workers, mock Banking API, infrastructure as code) with README and one-command run.
+    • Architecture document with ADRs, diagrams, threat model and compliance mapping.
+    • OpenAPI specifications, database migrations and seed data.
+    • Evaluation report (KPI results, error analysis, calibration, threshold selection, cost model).
+    • Test reports (unit, integration, e2e, load, security).
+    • Operations runbook: deployment, rollback, incident handling, replay of failed postings, model update procedure.
+    • A 10-minute demo video and a live scenario walk-through covering: a clean cheque auto-approved; a mismatched-amount cheque routed to review and corrected; a stale cheque rejected; a KYC pack with name variance; a Banking API outage with recovery without duplicates.
+16. Evaluation Rubric (100 points)
+Area	Weight	What earns full marks
+Extraction and CV quality	20	Meets KPI-01 to KPI-04; sound preprocessing; credible handling of poor images and scanned tables; error taxonomy
+Validation and routing correctness	20	Complete rule catalogue plus candidate-defined rules; KPI-05 to KPI-07; calibrated, explainable thresholds
+Architecture and integration	15	Clean separation, async pipeline, outbox, idempotency, DLQ, mock Banking API with failure modes; justified technology choices
+Human-in-the-loop product	10	Efficient reviewer UI, four-eyes, locks, SLA priority, correction capture as training data
+Security, privacy and compliance	10	Masking, RBAC, encryption, audit immutability, threat model, DPDP/RBI mapping
+Testing and evaluation rigour	10	Automated eval harness, hold-out discipline, load/chaos/security evidence, CI gates
+Operability and MLOps	5	Observability, drift monitoring, versioning, rollback, runbook
+Communication	10	Clear report, honest limitations, strong demo, decisions justified with data
+
+Automatic deductions: hard-coded secrets (−5); tuning on the hold-out set (−10); undisclosed use of real personal data (disqualifying); money handled as floating point (−3); no idempotency on Banking API posts (−5).
+17. Stretch Goals and Open Questions
+Stretch goals
+    • Face-photo/liveness and signature similarity verification with documented false-accept/false-reject trade-offs.
+    • Document forgery signals: font inconsistency, copy-move detection, PDF metadata and revision analysis.
+    • Active learning: prioritise reviewer queue by model uncertainty and auto-propose retraining sets.
+    • Hindi/Bengali OCR for bilingual documents and regional-language names.
+    • Multi-tenant support (several banks) with per-tenant rules, keys and data isolation.
+    • Cost optimisation: cascade a cheap OCR path with an expensive VLM only for low-confidence fields; report cost per 1,000 documents.
+Open questions you must answer in your design document
+    • Which errors would you rather make, and how do the thresholds encode that choice?
+    • How would the system behave if the core-banking customer record is wrong or missing?
+    • What happens to documents when a rule version changes while they are in the review queue?
+    • How do you prevent a reviewer’s fatigue from becoming the new source of false approvals?
+    • What is your strategy to detect that the model silently got worse after a bank changes its cheque template?
+18. Risk Register (starter)
+Risk	Likelihood	Impact	Mitigation to demonstrate
+OCR accuracy collapse on real-world images	High	High	Quality gate, dual-engine reconciliation, calibrated review routing, drift alerts
+False approval of a tampered or mismatched document	Medium	Very high	Conservative thresholds, cost-based tuning, four-eyes for high value, post-approval sampling audit
+Duplicate or lost postings to core banking	Medium	High	Outbox pattern, idempotency keys, reconciliation job
+Sensitive-data leakage via logs, LLM calls or exports	Medium	Very high	Masking, redaction, self-hosted option, access audit, DLP checks in CI
+Reviewer backlog at peak	Medium	Medium	SLA-aware priority, capacity dashboards, auto-scaling, overflow rules
+Prompt injection hidden in document text	Medium	High	Treat extracted text as untrusted data, schema-constrained outputs, no tool access for the extractor
+Model/rule changes cause silent regressions	Medium	High	Versioning, shadow mode, evaluation gate in CI, rollback
+
+Appendix A. Glossary
+Term	Meaning
+KYC	Know Your Customer: identity and address verification required before and during a banking relationship.
+MICR	Magnetic Ink Character Recognition line at the bottom of a cheque (cheque number, bank-branch code, transaction code).
+IFSC	Indian Financial System Code identifying a bank branch for electronic transfers.
+PAN	Permanent Account Number: 10-character alphanumeric tax identifier (format AAAAA9999A).
+STP	Straight-through processing: documents handled end to end with no human touch.
+HITL	Human in the loop: a person reviews or corrects uncertain machine output.
+DLQ	Dead-letter queue: holding area for messages that could not be delivered after retries.
+Outbox pattern	Writing the outgoing event in the same database transaction as the business change, then publishing it reliably afterwards.
+Idempotency key	Client-supplied unique key that makes repeated identical requests safe (processed once).
+ECE	Expected calibration error: gap between predicted confidence and actual accuracy.
+
+This case study is a fictional exercise. All organisations, individuals and identifiers are invented for training purposes.

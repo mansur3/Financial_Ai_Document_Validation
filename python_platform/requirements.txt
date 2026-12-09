@@ -1,0 +1,38 @@
+# Meridian DocFlow — Production Python 3.11+ Stack
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+pydantic==2.10.4
+pydantic-settings==2.7.0
+python-multipart==0.0.20
+
+# AI, Vision-Language & LangGraph Workflow Orchestration
+langgraph==0.2.62
+langchain-core==0.3.29
+langchain-google-genai==2.0.8
+google-genai==1.5.0
+
+# Computer Vision, PDF & OCR Preprocessing
+opencv-python-headless==4.10.0.84
+pillow==11.1.0
+pymupdf==1.25.2
+rapidfuzz==3.11.0
+
+# PostgreSQL 16, Migrations & Encrypted Object Storage (S3/MinIO)
+sqlalchemy[asyncio]==2.0.36
+psycopg[binary]==3.2.3
+alembic==1.14.0
+boto3==1.35.95
+cryptography==44.0.0
+
+# Async Workers, Outbox Integration & Observability
+celery[redis]==5.4.0
+httpx==0.28.1
+tenacity==9.0.0
+opentelemetry-api==1.29.0
+opentelemetry-sdk==1.29.0
+prometheus-client==0.21.1
+
+# Testing & Property-Based Validation
+pytest==8.3.4
+pytest-asyncio==0.25.2
+hypothesis==6.123.15

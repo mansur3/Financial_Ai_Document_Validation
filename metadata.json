@@ -1,0 +1,6 @@
+{
+  "name": "Meridian DocFlow",
+  "description": "Intelligent Financial Document Processing Platform with real-time Gemini VLM extraction, LangGraph workflow orchestration, Decimal validation engine, HITL review, and Core Banking integration.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
